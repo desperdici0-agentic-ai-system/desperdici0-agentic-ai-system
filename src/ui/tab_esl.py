@@ -15,6 +15,44 @@ def _definir_filtro_esl(novo_filtro: str) -> None:
     st.session_state.esl_pagina = 1
 
 
+def _obter_4_casos_demo(
+    catalogo_esl: list[dict],
+    lotes_por_prod: dict[str, list[dict]],
+) -> list[dict]:
+    """Seleciona 1 exemplo representativo de cada uma das 4 tipologias ESL:
+    1) Normal | 2) Campanha Semanal | 3) Desc. Validade | 4) Campanha + Desc. Validade.
+    """
+    caso_normal = None
+    caso_campanha = None
+    caso_validade = None
+    caso_campanha_validade = None
+
+    for prod in catalogo_esl:
+        p_id = prod["produto_id"]
+        desc_camp = prod.get("desconto_campanha", 0.0)
+        lotes_ativos = obter_lotes_ativos_fefo(p_id, lotes_por_prod)
+        tem_val = any(l.get("desconto_validade", 0.0) > desc_camp for l in lotes_ativos)
+        tem_camp = desc_camp > 0
+
+        if not tem_camp and not tem_val and caso_normal is None:
+            caso_normal = prod
+        elif tem_camp and not tem_val and caso_campanha is None:
+            caso_campanha = prod
+        elif not tem_camp and tem_val and caso_validade is None:
+            caso_validade = prod
+        elif tem_camp and tem_val and caso_campanha_validade is None:
+            caso_campanha_validade = prod
+
+        if caso_normal and caso_campanha and caso_validade and caso_campanha_validade:
+            break
+
+    return [
+        p
+        for p in (caso_normal, caso_campanha, caso_validade, caso_campanha_validade)
+        if p is not None
+    ]
+
+
 @st.fragment
 def renderizar_aba_esl(data_ativa) -> None:
     st.subheader("🏷️ Etiquetas Eletrónicas de Prateleira (ESL)")
@@ -88,7 +126,6 @@ def renderizar_aba_esl(data_ativa) -> None:
         )
 
     filtro_atual = st.session_state.filtro_esl_ativo
-    ids_demo = ["PROD-0001", "PROD-0002", "PROD-0003", "PROD-0004"]
     termo = pesquisa_esl.lower().strip()
 
     def _passa_pesquisa_prod(prod: dict) -> bool:
@@ -99,10 +136,11 @@ def renderizar_aba_esl(data_ativa) -> None:
 
     itens_unificados = []
     if filtro_atual == "todos":
-        prods_por_id = {p["produto_id"]: p for p in catalogo_esl}
-        for pid_demo in ids_demo:
-            prod_demo = prods_por_id.get(pid_demo)
-            if prod_demo and _passa_pesquisa_prod(prod_demo):
+        prods_demo = _obter_4_casos_demo(catalogo_esl, lotes_por_prod)
+        ids_demo = {p["produto_id"] for p in prods_demo}
+
+        for prod_demo in prods_demo:
+            if _passa_pesquisa_prod(prod_demo):
                 itens_unificados.append({"tipo": "produto", "dados": prod_demo})
         for grupo_saco in grupos_sacos_esl:
             if _passa_pesquisa_saco(grupo_saco):
@@ -167,10 +205,10 @@ def renderizar_aba_esl(data_ativa) -> None:
                 f'<div class="esl-middle"><div><div class="esl-strike-wrap">PVP {formatar_eur(grupo["preco_base"])} <span class="esl-unit-tag">SACO</span></div></div>'
                 f'<div class="esl-saco-stock">{qtd_disp} {"saco disp." if qtd_disp == 1 else "sacos disp."}</div></div></div>'
                 f'<div><div class="esl-footer"><img src="{qr_saco}" class="esl-qr" alt="QR" />'
-                f'<div class="esl-promo-group"><div class="esl-discount-badge">-{grupo["desconto_pct"]}%</div>'
-                f'<div class="esl-price-right"><div class="esl-pum">DESC. VALIDADE</div>'
+                f'<div class="esl-promo-group"><div class="esl-discount-badge" style="color:#b45309;">-{grupo["desconto_pct"]}%</div>'
+                f'<div class="esl-price-right"><div class="esl-pum">SACO SURPRESA</div>'
                 f'<div class="esl-big-price">{formatar_eur(grupo["preco_final"])} <span class="esl-unit-tag">SACO</span></div></div></div></div>'
-                f'<div class="esl-validade-bar">Desconto a produtos com Data de Validade: &nbsp; {formatar_data_pt(data_ativa.isoformat())}</div></div>'
+                f'<div class="esl-validade-bar" style="color:#92400e;">Aproveitamento de padaria do dia &nbsp;•&nbsp; {formatar_data_pt(data_ativa.isoformat())}</div></div>'
                 f'</div></div>'
             )
 
@@ -240,12 +278,14 @@ def renderizar_aba_esl(data_ativa) -> None:
                 pum_folheto = calcular_pum(preco_folheto, prod).replace(".", ",")
                 topo_dir = (
                     f'<div class="esl-folheto-box"><div class="esl-pum">{pum_folheto}</div>'
-                    f'<div><span class="esl-folheto-pct">-{int(desc_campanha * 100)}%</span> '
-                    f'<span class="esl-folheto-price">{formatar_eur(preco_folheto)}</span> <span class="esl-unit-tag">{unidade}</span></div>'
-                    f'<div class="esl-folheto-dates">Válido de {periodo_campanha}</div></div>'
+                    f'<div class="esl-strike-wrap">Folheto -{int(desc_campanha * 100)}%: '
+                    f'{formatar_eur(preco_folheto)} <span class="esl-unit-tag">{unidade}</span></div>'
+                    f'<div class="esl-folheto-dates">Campanha {periodo_campanha}</div></div>'
                 )
+                texto_barra_validade = f"Campanha + Desc. Validade: &nbsp; {data_val_principal}"
             else:
                 topo_dir = ""
+                texto_barra_validade = f"Desconto a produtos com Data de Validade: &nbsp; {data_val_principal}"
 
             extras_html = ""
             if lotes_seguintes:
@@ -267,7 +307,7 @@ def renderizar_aba_esl(data_ativa) -> None:
                 f'<div class="esl-promo-group"><div class="esl-discount-badge">-{int(desc_principal * 100)}%</div>'
                 f'<div class="esl-price-right"><div class="esl-pum">{pum_principal}</div>'
                 f'<div class="esl-big-price">{formatar_eur(preco_principal)} <span class="esl-unit-tag">{unidade}</span></div></div></div></div>'
-                f'<div class="esl-validade-bar">Desconto a produtos com Data de Validade: &nbsp; {data_val_principal}</div>'
+                f'<div class="esl-validade-bar">{texto_barra_validade}</div>'
                 f'{extras_html}'
             )
 
