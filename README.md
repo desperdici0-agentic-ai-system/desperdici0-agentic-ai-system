@@ -40,7 +40,7 @@ Todas as decisões finais obedecem às restrições codificadas em `src/csp/cons
 - **Teto em Laticínios:** Lotes com validade $\le 24\text{ h}$ apresentam limite máximo de $50\%$.
 - **Modulação Meteorológica (Chuva / Temporal):** Em dias de chuva intensa (sem fecho em 2h nem quebra de clientes), o desconto é limitado a $30\%$ a 2 dias e $45\%$ no último dia.
 - **Coerência com Campanha Semanal:** Qualquer desconto de validade tem de exceder a campanha ativa em pelo menos $+5\%$; caso o teto financeiro ou legal impeça esse acréscimo, mantém-se o desconto de campanha.
-- **Margem e Piso de Recuperação:** Para validade $> 1\text{ d}$, o preço respeita a margem mínima sobre o custo de aquisição; no último dia ($\le 1\text{ d}$), garante o piso $\max(\text{custo\_descarte},\ 0{,}15 \times \text{PVP})$.
+- **Margem e Piso de Recuperação:** Para validade $> 1\text{ d}$, o preço respeita a margem mínima sobre o custo de aquisição; no último dia ($\le 1\text{ d}$), garante o piso $\max(\text{custo\descarte},\ 0{,}15 \times \text{PVP})$.
 - **Segurança Alimentar (`consumir_ate` vs. `preferencia_antes`):**
   - Artigos de *mercearia* e *bebidas* possuem data de durabilidade mínima (`preferencia_antes`), sendo elegíveis para doação a $0\text{ d}$.
   - As restantes categorias possuem data-limite de consumo (`consumir_ate`): carne e pescado a $\le 24\text{ h}$ são vedados a doação externa (encaminhados para cozinha interna) e artigos `consumir_ate` exigem $\ge 48\text{ h}$ de validade para recolha por IPSS.
