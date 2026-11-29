@@ -8,7 +8,7 @@
 
 O sistema opera sobre um catálogo de 200 artigos distribuídos por 8 categorias (*bebidas, carne, charcutaria, fruta, laticínios, mercearia, padaria* e *pescado*) e 500 lotes (6 lotes por artigo na padaria e 2 nas restantes categorias), com rastreabilidade GS1 DataMatrix e persistência em SQLite (`data/desperdicio.db`).
 
-Para lotes com validade $\le 5$ dias, o orquestrador (`src/simulation/orchestrator.py`) executa quatro módulos em cadeia:
+Para lotes com validade ≤ 5 dias, o orquestrador (`src/simulation/orchestrator.py`) executa quatro módulos em cadeia:
 
 1. **Agente de Controlo de Inventário (`src/agents/inventory_agent.py`):**
    - Avalia validades, regimes de conservação (`consumir_ate` vs. `preferencia_antes`), Preço por Unidade de Medida (PUM), cobertura de stock e excedente previsto perante a procura ajustada pela meteorologia e pelas perturbações ativas.
@@ -16,15 +16,15 @@ Para lotes com validade $\le 5$ dias, o orquestrador (`src/simulation/orchestrat
 
 2. **Agente de Logística e Doação (`src/agents/logistics_agent.py`):**
    - Atribui o destino operacional de cada lote: `prateleira_desconto`, `sacos_surpresa`, `cozinha_interna`, `doacao_externa`, `racao_animal` ou `descarte_obrigatorio`.
-   - Prioriza o escoamento comercial com ESL; atribui a cozinha interna a excedentes de carne e pescado no último dia útil ($\le 1\text{ d}$), a doação externa (IPSS) a excedentes na última janela legal elegível ($2\text{ d}$ em `consumir_ate` ou $0\text{ d}$ em `preferencia_antes`) e os Sacos Surpresa ($0{,}50\text{ kg}$) à padaria de véspera.
+   - Prioriza o escoamento comercial com ESL; atribui a cozinha interna a excedentes de carne e pescado no último dia útil (≤ 1 d), a doação externa (IPSS) a excedentes na última janela legal elegível (2 d em `consumir_ate` ou 0 d em `preferencia_antes`) e os Sacos Surpresa (0,50 kg) à padaria de véspera.
    - Em véspera de feriado (*Loja Fechada Amanhã*), preserva a validade física de 48h para elegibilidade de doação IPSS, contabilizando 1 dia útil de vendas.
 
 3. **Agente de *Dynamic Pricing* (`src/agents/pricing_agent.py`):**
-   - Implementa *Search in Complex Environments* através de *exhaustive search optimisation* (`_otimizar_desconto_curva`) sobre o domínio discreto admissível $D = \{0{,}00;\ 0{,}01;\ \dots;\ d_{\max}\}$ ($d_{\max} \le 0{,}70$, máximo de 71 estados), garantindo a determinação do ótimo global da função de utilidade esperada:
+   - Implementa *Search in Complex Environments* através de *exhaustive search optimisation* (`_otimizar_desconto_curva`) sobre o domínio discreto admissível D = {0,00; 0,01; ...; d_max} (d_max ≤ 0,70, máximo de 71 estados), garantindo a determinação do ótimo global da função de utilidade esperada:
 
      $$U(d) = \text{Receita}(d) - \text{Sobra}(d) \times \left(\text{Custo}_{\text{aquisição}} + \text{Custo}_{\text{descarte}}\right)$$
 
-   - Incorpora sinais sazonais recuperados pelo RAG ($+10\%$ na procura em início de mês ou fim de semana; $-10\%$ em fim de mês ou férias de agosto) no modo local determinístico, suportando ainda refinamento estruturado via LLM (OpenRouter / DeepSeek) mediante disponibilização de chave de API.
+   - Incorpora sinais sazonais recuperados pelo RAG (+10% na procura em início de mês ou fim de semana; -10% em fim de mês ou férias de agosto) no modo local determinístico, suportando ainda refinamento estruturado via LLM (OpenRouter / DeepSeek) mediante disponibilização de chave de API.
    - Na simulação multi-dia (`simular_horizonte_temporal`), o ciclo diário realiza replaneamento *online* face a procura estocástica e perturbações operacionais.
 
 4. **Módulo Regulador CSP (`src/csp/constraints.py`):**
@@ -36,19 +36,19 @@ Para lotes com validade $\le 5$ dias, o orquestrador (`src/simulation/orchestrat
 
 Todas as decisões finais obedecem às restrições codificadas em `src/csp/constraints.py`:
 
-- **Teto Global de Desconto:** Limite máximo de $70\%$ sobre o PVP em perecíveis, padaria e Sacos Surpresa.
-- **Teto em Laticínios:** Lotes com validade $\le 24\text{ h}$ apresentam limite máximo de $50\%$.
-- **Modulação Meteorológica (Chuva / Temporal):** Em dias de chuva intensa (sem fecho em 2h nem quebra de clientes), o desconto é limitado a $30\%$ a 2 dias e $45\%$ no último dia.
-- **Coerência com Campanha Semanal:** Qualquer desconto de validade tem de exceder a campanha ativa em pelo menos $+5\%$; caso o teto financeiro ou legal impeça esse acréscimo, mantém-se o desconto de campanha.
-- **Margem e Piso de Recuperação:** Para validade $> 1\text{ d}$, o preço respeita a margem mínima sobre o custo de aquisição; no último dia ($\le 1\text{ d}$), garante o piso $\max(\text{custo\_descarte},\ 0{,}15 \times \text{PVP})$.
+- **Teto Global de Desconto:** Limite máximo de 70% sobre o PVP em perecíveis, padaria e Sacos Surpresa.
+- **Teto em Laticínios:** Lotes com validade ≤ 24 h apresentam limite máximo de 50%.
+- **Modulação Meteorológica (Chuva / Temporal):** Em dias de chuva intensa (sem fecho em 2h nem quebra de clientes), o desconto é limitado a 30% a 2 dias e 45% no último dia.
+- **Coerência com Campanha Semanal:** Qualquer desconto de validade tem de exceder a campanha ativa em pelo menos +5%; caso o teto financeiro ou legal impeça esse acréscimo, mantém-se o desconto de campanha.
+- **Margem e Piso de Recuperação:** Para validade > 1 d, o preço respeita a margem mínima sobre o custo de aquisição; no último dia (≤ 1 d), garante o piso `max(custo_descarte, 0,15 × PVP)`.
 - **Segurança Alimentar (`consumir_ate` vs. `preferencia_antes`):**
-  - Artigos de *mercearia* e *bebidas* possuem data de durabilidade mínima (`preferencia_antes`), sendo elegíveis para doação a $0\text{ d}$.
-  - As restantes categorias possuem data-limite de consumo (`consumir_ate`): carne e pescado a $\le 24\text{ h}$ são vedados a doação externa (encaminhados para cozinha interna) e artigos `consumir_ate` exigem $\ge 48\text{ h}$ de validade para recolha por IPSS.
+  - Artigos de *mercearia* e *bebidas* possuem data de durabilidade mínima (`preferencia_antes`), sendo elegíveis para doação a 0 d.
+  - As restantes categorias possuem data-limite de consumo (`consumir_ate`): carne e pescado a ≤ 24 h são vedados a doação externa (encaminhados para cozinha interna) e artigos `consumir_ate` exigem ≥ 48 h de validade para recolha por IPSS.
 - **Padaria, Sacos Surpresa e Ração Animal (SANDACH):**
-  - Artigos de padaria não entram na cozinha interna e são a única categoria elegível para Sacos Surpresa (peso agregado mínimo de $0{,}50\text{ kg}$, quota de $35\%$ em operação normal ou $50\%$ com fecho $\le 2\text{ h}$ ou quebra de procura).
-  - No fim de vida útil ($0\text{ d}$), $100\%$ do pão simples elegível (16 em 25 artigos de padaria) segue para transformação em farinha para ração animal.
+  - Artigos de padaria não entram na cozinha interna e são a única categoria elegível para Sacos Surpresa (peso agregado mínimo de 0,50 kg, quota de 35% em operação normal ou 50% com fecho ≤ 2 h ou quebra de procura).
+  - No fim de vida útil (0 d), 100% do pão simples elegível (16 em 25 artigos de padaria) segue para transformação em farinha para ração animal.
   - Por composição alimentar (chocolate, carne/chouriço, ovos/gorduras doces, alho ou frutos secos), 9 artigos são excluídos de ração animal pelo CSP e seguem para descarte obrigatório: *Croissant Brioche, Croissant Folhado, Croissant com Chocolate, Pão com Chouriço, Bolo do Caco, Pão de Leite, Pão de Deus, Regueifa* e *Pão de Centeio com Nozes*.
-  - O inventário inicial inclui 2 lotes de pão simples elegível a $0\text{ d}$, representando excedentes da véspera destinados a valorização.
+  - O inventário inicial inclui 2 lotes de pão simples elegível a 0 d, representando excedentes da véspera destinados a valorização.
 - **Memória RAG Híbrida (`src/rag/knowledge_base.py` e `src/rag/retriever.py`):** Indexa regras operacionais (meteorologia, ciclo salarial mensal, fins de semana, feriados, épocas festivas e segurança alimentar) e 5 visões agregadas de histórico operacional e financeiro armazenadas em `data/desperdicio.db`.
 
 ---
@@ -60,7 +60,7 @@ Todas as decisões finais obedecem às restrições codificadas em `src/csp/cons
 - **Protocolo de Comparação (*Benchmark* Desperdíci0% vs. Lidl):**
   - ***Common Random Numbers* (CRN):** Ambos os modelos partilham o mesmo choque estocástico diário de procura (`uniform(0.85, 1.15)`) por par `(dia, produto)`, bem como as mesmas perturbações e condições meteorológicas.
   - **Simetria Económica nos Sacos Surpresa:** Tanto o Desperdíci0% como a *baseline* Lidl determinam a venda dos Sacos Surpresa em função da procura elástica efetiva dos clientes.
-  - **Parâmetros da *Baseline* Lidl:** Desconto DLL de $30\%$ (a 2d) e $50\%$ no último dia; quota de $40\%$ para sacos de padaria ($50\%$ de desconto e $10\%$ de contribuição social); taxa de doação de $45\%$ em `consumir_ate` elegíveis e $35\%$ em `preferencia_antes`; taxa de encaminhamento de $40\%$ das sobras de padaria para ração animal.
+  - **Parâmetros da *Baseline* Lidl:** Desconto DLL de 30% (a 2d) e 50% no último dia; quota de 40% para sacos de padaria (50% de desconto e 10% de contribuição social); taxa de doação de 45% em `consumir_ate` elegíveis e 35% em `preferencia_antes`; taxa de encaminhamento de 40% das sobras de padaria para ração animal.
   - **Controlo Meteorológico:** Para reprodução dos resultados experimentais sem dependência da API Open-Meteo em tempo real, seleciona-se o modo `Simular: Céu Limpo / Normal` (ou outro cenário simulado fixo) antes da Simulação Acelerada.
 
 ---
@@ -71,7 +71,7 @@ Requisito: **Python 3.10+**.
 
 ```bash
 # 1. Clonar o repositório
-git clone https://github.com/eduardofino621-ops/desperdici0-system.git
+git clone [https://github.com/eduardofino621-ops/desperdici0-system.git](https://github.com/eduardofino621-ops/desperdici0-system.git)
 cd desperdici0-system
 
 # 2. Criar e ativar o ambiente virtual
@@ -108,7 +108,7 @@ python -m streamlit run app.py
 - **Dashboard de Operações e Explicabilidade por Lote:** Consulta dos 500 lotes com filtros por categoria, validade e pesquisa; a seleção da coluna *Decisão dos agentes* abre o registo da decisão com evidências TF-IDF do RAG, pareceres dos três agentes e auditoria CSP.
 - **Perturbações e Meteorologia:** Injeção acumulativa de perturbações (*A menos de 2 horas de fechar a loja*, *Quebra Repentina de Clientes (-50% Procura)*, *Feriado / Loja Fechada Amanhã*, *Pico de Stock Excedente em Frutas e Carne*) e seleção de meteorologia em tempo real (Open-Meteo — Coimbra) ou simulada, com navegação pelo histórico de estados.
 - **Etiquetas Eletrónicas de Prateleira (ESL):** Visualização de etiquetas FEFO (PUM legal, campanha semanal, lotes com desconto de validade, código QR e venda simulada de lotes e Sacos Surpresa).
-- **Simulação Acelerada Multi-Dia (2, 5 ou 7 dias):** Evolução diária com comparação entre Desperdíci0% e *baseline* Lidl, decomposição da Taxa de Salvamento ($QVD, QD, QCI, QTAR$) e gráficos comparativos por categoria em Altair.
+- **Simulação Acelerada Multi-Dia (2, 5 ou 7 dias):** Evolução diária com comparação entre Desperdíci0% e *baseline* Lidl, decomposição da Taxa de Salvamento (`QVD`, `QD`, `QCI`, `QTAR`) e gráficos comparativos por categoria em Altair.
 - **Explorador RAG:** Consulta na barra lateral das regras operacionais indexadas e dos registos históricos carregados do SQLite.
 
 ---
@@ -125,15 +125,15 @@ pytest -v
 
 ## 📊 Métricas de Avaliação
 
-O desempenho global é medido pela **Taxa de Salvamento ($TS$)** em massa ($\text{kg}$), complementada pela **Taxa de Desperdício Global**, **Custo de Desperdício Evitado (€)**, **Receita Total de Vendas (€)** e **Lucro Final ($\text{Receita} - \text{Custo de Desperdício}$)**:
+O desempenho global é medido pela **Taxa de Salvamento (TS)** em massa (kg), complementada pela **Taxa de Desperdício Global**, **Custo de Desperdício Evitado (€)**, **Receita Total de Vendas (€)** e **Lucro Final (Receita − Custo de Desperdício)**:
 
 $$TS = \frac{QVD + QD + QCI}{QTAR} \times 100$$
 
-- **$QVD$ (Quantidade Vendida com Desconto):** Massa ($\text{kg}$) escoada através de descontos de validade (ESL) e Sacos Surpresa.
-- **$QD$ (Quantidade Doada / Valorizada):** Massa ($\text{kg}$) encaminhada para doação externa (IPSS) e transformação em ração animal.
-- **$QCI$ (Quantidade Cozinha Interna):** Massa ($\text{kg}$) encaminhada para confeção na cozinha interna.
-- **$QTAR$ (Quantidade Total em Risco):** Massa crítica que atingiu o fim de vida útil no horizonte simulado ($QVD + QD + QCI + \text{Desperdício}$).
-- **Meta Experimental:** Taxa de Salvamento superior a $90\%$, com melhoria do lucro final e redução do desperdício face à *baseline* Lidl.
+- **QVD (Quantidade Vendida com Desconto):** Massa (kg) escoada através de descontos de validade (ESL) e Sacos Surpresa.
+- **QD (Quantidade Doada / Valorizada):** Massa (kg) encaminhada para doação externa (IPSS) e transformação em ração animal.
+- **QCI (Quantidade Cozinha Interna):** Massa (kg) encaminhada para confeção na cozinha interna.
+- **QTAR (Quantidade Total em Risco):** Massa crítica que atingiu o fim de vida útil no horizonte simulado (`QVD + QD + QCI + Desperdício`).
+- **Meta Experimental:** Taxa de Salvamento superior a 90%, com melhoria do lucro final e redução do desperdício face à *baseline* Lidl.
 
 ---
 
