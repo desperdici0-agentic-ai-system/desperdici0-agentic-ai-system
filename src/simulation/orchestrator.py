@@ -1243,7 +1243,7 @@ def simular_horizonte_temporal(
         )
 
         fecho_2h = "A menos de 2 horas de fechar a loja." in perturbs_dia
-        quebra_clientes = "Quebra Repentina de Clientes (-50% Procura)" in perturbacoes_ativas
+        quebra_clientes = "Quebra Repentina de Clientes (-50% Procura)" in perturbs_dia
         feriado_amanha = "Feriado / Loja Fechada Amanhã (Urgência Máxima)" in perturbs_dia
         pico_stock = "Pico de Stock Excedente em Frutas e Carne" in perturbs_dia
         meteo = _obter_meteo_deterministica(meteo_dia_modo)
