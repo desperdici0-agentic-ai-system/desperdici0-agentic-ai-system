@@ -1,3 +1,4 @@
+# Biblioteca HTTP utilizada para consultar a API pública de meteorologia Open-Meteo
 import requests
 
 
@@ -10,6 +11,7 @@ def obter_meteorologia_atual(
     Obtém temperatura e precipitação em tempo real via Open-Meteo (sem API key)
     ou aplica uma condição meteorológica simulada para demonstração.
     """
+    # 1.º Caso: Condição meteorológica forçada manualmente pelo utilizador (Chuva Intensa / Temporal)
     if modo_override == "Simular: Chuva Intensa / Temporal":
         return {
             "fonte": "Simulação Manual",
@@ -19,6 +21,7 @@ def obter_meteorologia_atual(
             "condicao_rag": "dia de chuva intensa temporal menor afluência quebra de clientes",
             "fator_procura": 0.70,  # Reduz procura espontânea em 30%
         }
+    # 2.º Caso: Condição meteorológica forçada manualmente pelo utilizador (Céu Limpo / Normal)
     if modo_override == "Simular: Céu Limpo / Normal":
         return {
             "fonte": "Simulação Manual",
@@ -29,6 +32,7 @@ def obter_meteorologia_atual(
             "fator_procura": 1.0,
         }
 
+    # 3.º Caso: Consulta em tempo real às coordenadas de Coimbra (40.2033, -8.4103) via Open-Meteo
     try:
         resp = requests.get(
             "https://api.open-meteo.com/v1/forecast",
@@ -50,6 +54,7 @@ def obter_meteorologia_atual(
         esta_a_chover = precip > 0.2 or wmo >= 51
         esta_calor = temp >= 28.0
 
+        # Classifica o estado meteorológico e devolve o fator multiplicativo de procura e a pista semântica RAG
         if esta_a_chover:
             return {
                 "fonte": "Open-Meteo (Tempo Real)",
@@ -78,6 +83,7 @@ def obter_meteorologia_atual(
             "fator_procura": 1.0,
         }
     except Exception:
+        # 4.º Caso: Fallback determinístico offline caso não exista ligação à rede ou a API falhe
         return {
             "fonte": "Fallback Offline",
             "descricao": "Tempo ameno (16,0 °C — modo offline)",

@@ -1,12 +1,16 @@
+# Importações da biblioteca padrão para cópias profundas, matemática, paralelismo, datas e aleatoriedade controlada
 import copy
 import math
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 import random
 
+# Importação dos três agentes especializados (Inventário, Logística/Doação e Dynamic Pricing)
 from src.agents.inventory_agent import _detetar_chuva_temporal, agente_controlo_inventario
 from src.agents.logistics_agent import agente_logistica_doacao
 from src.agents.pricing_agent import agente_dynamic_pricing
+
+# Importação das regras de restrição CSP, normalização de categorias e critérios de padaria/pastelaria
 from src.csp.constraints import (
     CATEGORIAS_PADARIA_PASTELARIA,
     _normalizar_categoria,
@@ -14,21 +18,27 @@ from src.csp.constraints import (
     eh_padaria_elegivel_racao,
     validar_regras_csp,
 )
+
+# Importação da camada de dados SQLite, recuperador RAG, cálculo de preços e serviço meteorológico
 from src.database.db_manager import SEED_FIXA, GestorBaseDadosTemporal
 from src.rag.retriever import RecuperadorRAG
 from src.simulation.mock_db import calcular_preco_efetivo_lote
 from src.simulation.weather_service import obter_meteorologia_atual
 
+# Conjunto de categorias eventualmente excluídas na comparação com o baseline Lidl (vazio por omissão)
 CATEGORIAS_EXCLUIDAS_LIDL = frozenset({})
 
+# Sementes fixas para garantir reprodutibilidade total da simulação e do catálogo base
 SEED_SIMULACAO_PADRAO = SEED_FIXA
 SEED_CATALOGO_BASE = SEED_FIXA
 
+# Caches em memória durante a sessão para evitar recálculos redundantes e duplicação de telemetria
 _CACHE_DATASET_BASE: dict[tuple[int, int, str], tuple[list[dict], list[dict]]] = {}
 _CACHE_METEO_AUTO: dict[str, dict] = {}
 _CACHE_RAG: dict[tuple[str, int], RecuperadorRAG] = {}
 _TELEMETRIA_REGISTADA: set[tuple[str, str]] = set()
 
+# Mapeamento dos códigos internos de destino operacional para rótulos legíveis na interface
 MAPA_DESTINOS = {
     "prateleira_desconto": "Prateleira (Etiqueta ESL)",
     "sacos_surpresa": "Sacos Surpresa",
@@ -38,12 +48,14 @@ MAPA_DESTINOS = {
     "racao_animal": "Doação Externa (Parceria com Produção de Ração Animal)",
 }
 
+# Colunas de agregação para métricas de quantidade salva (não desperdiçada) por categoria
 DESTINOS_NAO_DESPERDICIO = [
     "Vendido (Desconto/Saco)",
     "Doação / Cozinha",
     "Ração / Valorização",
 ]
 
+# Parâmetros operacionais de referência do modelo baseline (heurística tradicional de retalho)
 PARAMETROS_LIDL = {
     "desconto_dll": 0.30,
     "desconto_ultimo_dia": 0.50,
@@ -66,6 +78,7 @@ PARAMETROS_LIDL = {
     "semente": SEED_SIMULACAO_PADRAO,
 }
 
+# Estados terminais de lotes que já saíram do inventário ativo em loja
 _ESTADOS_FORA = ("esgotado", "expirado", "valorizado", "doado_realimenta")
 
 
@@ -74,12 +87,14 @@ def _normalizar_catalogo_e_lotes(
     lotes: list[dict],
 ) -> tuple[list[dict], list[dict]]:
     """Normaliza categorias mantendo todos os produtos e lotes no inventário/KPIs iniciais."""
+    # Padroniza o nome da categoria de cada produto do catálogo
     catalogo_norm: list[dict] = []
     for p in catalogo:
         p_norm = dict(p)
         p_norm["categoria"] = _normalizar_categoria(p_norm.get("categoria"), default="outros")
         catalogo_norm.append(p_norm)
 
+    # Cria cópia independente da lista de lotes para evitar mutações acidentais
     lotes_norm = [copy.deepcopy(l) for l in lotes]
     return catalogo_norm, lotes_norm
 
@@ -98,6 +113,7 @@ def _obter_dataset_base_deterministico(
             seed=seed,
             db_path=str(gestor.db_path),
         )
+        # Isola o estado global do módulo random durante a geração inicial do dataset
         estado_global_anterior = random.getstate()
         random.seed(seed)
         try:
@@ -106,11 +122,13 @@ def _obter_dataset_base_deterministico(
             random.setstate(estado_global_anterior)
         _CACHE_DATASET_BASE[chave] = _normalizar_catalogo_e_lotes(catalogo_raw, lotes_raw)
 
+    # Devolve sempre cópias profundas para que cada execução da simulação parta do mesmo estado limpo
     cat_cached, lotes_cached = _CACHE_DATASET_BASE[chave]
     return copy.deepcopy(cat_cached), copy.deepcopy(lotes_cached)
 
 
 def _obter_rag_deterministico(data_ref: date, seed: int = SEED_SIMULACAO_PADRAO) -> RecuperadorRAG:
+    # Instancia e guarda em cache o índice vetorial TF-IDF do RAG por data e semente
     chave = (data_ref.isoformat(), seed)
     if chave not in _CACHE_RAG:
         _CACHE_RAG[chave] = RecuperadorRAG()
@@ -129,11 +147,13 @@ def _obter_meteo_deterministica(modo_override: str) -> dict:
 
 
 def _lote_contabilizado_simulacao(lote: dict, catalogo_map: dict[str, dict]) -> bool:
+    # Verifica se a categoria do produto associado ao lote está incluída no perímetro da simulação
     prod = catalogo_map.get(lote.get("produto_id", ""), {})
     return _normalizar_categoria(prod.get("categoria"), default="outros") not in CATEGORIAS_EXCLUIDAS_LIDL
 
 
 def _peso_unitario_produto(prod: dict) -> float:
+    # Devolve 1.0 kg para artigos vendidos a granel/peso ou o conteúdo líquido em kg/L para unidades/packs
     return 1.0 if prod.get("unidade_medida") == "kg" else float(prod.get("conteudo_liquido", 0.10))
 
 
@@ -143,6 +163,7 @@ def _calcular_stock_padaria_elegivel_sacos(
     fecho_loja_2h: bool,
     quota_fracao: float,
 ) -> float:
+    # Soma o peso total (em kg) dos lotes de padaria/pastelaria elegíveis para compor Sacos Surpresa
     total_kg = 0.0
     for l in lotes:
         if not _lote_contabilizado_simulacao(l, catalogo_map):
@@ -169,6 +190,7 @@ def _registar_salvamento_categoria(
     destino_col: str,
     qtd_kg: float,
 ) -> None:
+    # Acumula os quilogramas recuperados (vendidos com desconto, doados ou valorizados) por categoria
     if qtd_kg <= 0:
         return
     cat_norm = _normalizar_categoria(cat_nome, default="outros")
@@ -180,19 +202,23 @@ def _registar_salvamento_categoria(
 
 
 def formatar_eur(valor: float) -> str:
+    # Formata valores monetários no padrão português (ex.: '12,50€')
     return f"{valor:.2f}".replace(".", ",") + "€"
 
 
 def sublinhar_texto(texto: str) -> str:
+    # Aplica sublinhado Unicode combinante a cada carácter do texto
     return "".join(f"{c}\u0332" for c in texto)
 
 
 def formatar_numero_pt(valor: float, casas_decimais: int = 0) -> str:
+    # Formata números com espaço como separador de milhares e vírgula decimal
     formatado = f"{valor:,.{casas_decimais}f}"
     return formatado.replace(",", " ").replace(".", ",")
 
 
 def _formatar_delta_pt(valor: float, sufixo: str = "", casas: int = 1) -> str:
+    # Formata variações numéricas com sinal explícito (+ ou -) e notação decimal portuguesa
     modulo = formatar_numero_pt(abs(valor), casas)
     if valor > 0:
         return f"+{modulo}{sufixo}"
@@ -202,14 +228,17 @@ def _formatar_delta_pt(valor: float, sufixo: str = "", casas: int = 1) -> str:
 
 
 def formatar_stock(qtd: float, unidade: str) -> str:
+    # Formata quantidades com 1 casa decimal para peso (kg) ou inteiro arredondado para unidades/packs
     return f"{qtd:.1f} {unidade}" if unidade == "kg" else f"{int(round(qtd))} {unidade}"
 
 
 def formatar_destino_legivel(destino: str) -> str:
+    # Converte o identificador interno de destino operacional na descrição legível correspondente
     return MAPA_DESTINOS.get(destino, destino.replace("_", " ").title())
 
 
 def classificar_decisao_lote(lote: dict) -> str:
+    # Classifica a decisão final tomada para o lote em categorias resumidas para gráficos/relatórios
     destino = lote.get("destino_final", "prateleira_desconto")
     mapa_classe = {
         "sacos_surpresa": "Sacos Surpresa",
@@ -224,6 +253,7 @@ def classificar_decisao_lote(lote: dict) -> str:
 
 
 def obter_lotes_ativos_fefo(produto_id: str, lotes_por_prod: dict[str, list[dict]]) -> list[dict]:
+    # Filtra lotes ativos em prateleira e ordena-os pela política FEFO (First-Expired, First-Out)
     elegiveis = [
         l for l in lotes_por_prod.get(produto_id, [])
         if l.get("quantidade_disponivel", 0.0) > 0
@@ -239,6 +269,7 @@ def calcular_max_sacos_padaria(
     peso_alvo_kg: float = 0.50,
     fator_producao: float = 0.50,
 ) -> int:
+    # Calcula o número máximo diário de Sacos Surpresa de 0,50 kg com base na produção/procura diária da padaria
     producao_diaria_kg = sum(
         float(prod.get("vendas_medias_diarias", 0.0)) * _peso_unitario_produto(prod)
         for prod in catalogo_map.values()
@@ -256,6 +287,7 @@ def aplicar_regras_pos_criacao_sacos(
     catalogo_map: dict[str, dict],
     permitir_doacao_externa: bool = False,
 ) -> list[dict]:
+    # Define o destino de escoamento residual caso um Saco Surpresa não seja vendido até ao fecho
     for saco in sacos:
         saco["desfeito"] = False
         if saco.get("vendido"):
@@ -266,6 +298,7 @@ def aplicar_regras_pos_criacao_sacos(
         destinos_itens: list[str] = []
         destinos_por_lote: dict[str, str] = {}
 
+        # Avalia individualmente cada lote incluído no saco quanto a elegibilidade SANDACH/validade
         for lid, _qtd_cons in lotes_consumo.items():
             lote = lotes_by_id.get(lid)
             if not lote:
@@ -297,6 +330,7 @@ def aplicar_regras_pos_criacao_sacos(
             destinos_por_lote[lid] = destino_item
             lote["ultimo_destino_saco"] = destino_item
 
+        # Se algum item do saco exigir descarte obrigatório, todo o saco segue o destino mais restritivo
         saco["destinos_por_lote"] = destinos_por_lote
         if "descarte_obrigatorio" in destinos_itens:
             saco["destino_pos_saco"] = "descarte_obrigatorio"
@@ -316,6 +350,7 @@ def construir_sacos_surpresa_equilibrados(
     fator_producao: float = 0.50,
     seed: int = SEED_SIMULACAO_PADRAO,
 ) -> list[dict]:
+    # Determina o limite máximo de sacos a montar no dia
     if max_sacos is None:
         max_sacos = calcular_max_sacos_padaria(
             catalogo_map, peso_alvo_kg=peso_alvo_kg, fator_producao=fator_producao
@@ -324,6 +359,7 @@ def construir_sacos_surpresa_equilibrados(
     if max_sacos <= 0:
         return []
 
+    # Expande as unidades disponíveis dos lotes alocados a 'sacos_surpresa' numa pool individualizada
     pool_unidades = []
     for lote in lotes:
         if not _lote_contabilizado_simulacao(lote, catalogo_map):
@@ -347,12 +383,15 @@ def construir_sacos_surpresa_equilibrados(
                 "peso_kg": peso_kg,
             })
 
+    # Garante que existe peso agregado mínimo para formar pelo menos um saco completo
     if sum(u["peso_kg"] for u in pool_unidades) < peso_alvo_kg:
         return []
 
+    # Baralha as unidades de forma determinística para diversificar a composição dos sacos
     rng = random.Random(seed)
     rng.shuffle(pool_unidades)
 
+    # Agrupa unidades até atingir o peso alvo (>= 0,50 kg) por saco
     sacos, saco_atual, peso_atual = [], [], 0.0
     for item in pool_unidades:
         if len(sacos) >= max_sacos:
@@ -379,11 +418,13 @@ def construir_sacos_surpresa_equilibrados(
             })
             saco_atual, peso_atual = [], 0.0
 
+    # Aplica as regras de destino pós-saco (ração animal vs. descarte) para eventuais sacos não vendidos
     lotes_by_id = {l["lote_id"]: l for l in lotes if "lote_id" in l}
     return aplicar_regras_pos_criacao_sacos(sacos, lotes_by_id, catalogo_map)
 
 
 def consolidar_sacos_para_esl(sacos_ativos: list[dict]) -> list[dict]:
+    # Agrupa sacos surpresa com o mesmo preço base, desconto e preço final para exibição em etiqueta ESL única
     agrupados: dict[tuple, dict] = {}
     for saco in sacos_ativos:
         chave = (saco["titulo"], saco["preco_base"], saco["desconto_pct"], saco["preco_final"])
@@ -405,6 +446,7 @@ def _aplicar_politica_padaria_lote(lote: dict, prod: dict, fecho_loja_2h: bool) 
         return
     if lote.get("quantidade_disponivel", 0.0) <= 0:
         return
+    # Aplica-se aos lotes de padaria no último dia (1 dia) mantidos ou devolvidos à prateleira ESL
     if int(lote.get("dias_para_expirar", 3)) == 1 and lote.get("destino_final") == "prateleira_desconto":
         desc_campanha = float(prod.get("desconto_campanha", 0.0))
         desc_alvo = 0.45 if fecho_loja_2h else 0.25
@@ -412,6 +454,7 @@ def _aplicar_politica_padaria_lote(lote: dict, prod: dict, fecho_loja_2h: bool) 
         if desc_campanha > 0 and desc_alvo < min_com_campanha:
             desc_alvo = min_com_campanha
 
+        # Respeita o piso financeiro crítico (máximo entre custo de descarte e 15% do PVP) e o teto legal de 70%
         pvp = float(prod.get("pvp", 0.0))
         custo_descarte = float(prod.get("custo_descarte", 0.0))
         if pvp > 0:
@@ -423,6 +466,7 @@ def _aplicar_politica_padaria_lote(lote: dict, prod: dict, fecho_loja_2h: bool) 
             else:
                 desc_alvo = min(desc_alvo, teto_efetivo)
 
+        # Atualiza o desconto e o preço ativo do lote caso o novo patamar seja superior
         if desc_alvo > lote.get("desconto_validade", 0.0):
             lote["desconto_validade"] = round(desc_alvo, 2)
             _, preco_f = calcular_preco_efetivo_lote(lote, prod)
@@ -442,6 +486,7 @@ def _processar_lote_critico(
     data_ref: date,
     meteo: dict,
 ) -> tuple[dict, dict]:
+    # Extrai atributos base do produto e contexto operacional do lote crítico (<= 5 dias de validade)
     pvp = float(prod.get("pvp", 0.0))
     desc_campanha = float(prod.get("desconto_campanha", 0.0))
     periodo_campanha = prod.get("periodo_campanha", "")
@@ -450,6 +495,7 @@ def _processar_lote_critico(
     dias = int(lote["dias_para_expirar"])
     quebra_clientes = "Quebra Repentina de Clientes (-50% Procura)" in perturbacoes_ativas
 
+    # Constrói o estado partilhado do pipeline sequencial de agentes
     estado_grafo = {
         "lote_atual": lote,
         "produto_catalogo": prod,
@@ -461,15 +507,19 @@ def _processar_lote_critico(
         "meteorologia": meteo,
     }
 
+    # Passo 1: Agente de Controlo de Inventário (avalia risco, excesso e recupera contexto RAG)
     res_inv = agente_controlo_inventario(estado_grafo)
     estado_grafo.update(res_inv)
 
+    # Passo 2: Agente de Logística e Doação (propõe o canal operacional: prateleira, sacos, cozinha, IPSS ou ração)
     res_log = agente_logistica_doacao(estado_grafo)
     estado_grafo.update(res_log)
 
+    # Passo 3: Agente de Dynamic Pricing (calcula a percentagem de desconto ótica com base na elasticidade)
     res_pri = agente_dynamic_pricing(estado_grafo)
     estado_grafo.update(res_pri)
 
+    # Passo 4: Camada Determinística CSP (audita e corrige legalidade, margem, higiene e segurança alimentar)
     chuva_temporal = _detetar_chuva_temporal(meteo)
 
     val_csp = validar_regras_csp(
@@ -483,6 +533,7 @@ def _processar_lote_critico(
         chuva_temporal=chuva_temporal,
     )
 
+    # Aplica os valores finais aprovados/ajustados pelo CSP ao dicionário do lote
     desc_final = val_csp["desconto_ajustado"]
     destino_final = val_csp["destino_ajustado"]
     lote["desconto_csp_aprovado"] = desc_final
@@ -499,12 +550,14 @@ def _processar_lote_critico(
     if lote["desconto_validade"] >= 0.35:
         lote["estado"] = "promocao_critica"
 
+    # Formata o preço apresentado na tabela (oculta preço comercial quando o lote sai da loja)
     preco_exibido_tabela = (
         "Retirado (Cozinha/Doação/Ração)"
         if destino_final in ["cozinha_interna", "doacao_externa", "racao_animal"]
         else formatar_eur(preco_final)
     )
 
+    # Prepara a linha estruturada para a tabela principal de inventário
     linha_tabela = {
         "Lote": lote["lote_id"],
         "Cód. Artigo": prod["produto_id"],
@@ -522,6 +575,7 @@ def _processar_lote_critico(
         "Decisão dos agentes": f"✅ {sublinhar_texto('Aprovado')}" if val_csp["valido"] else f"🛡️ {sublinhar_texto('Ajustado')}",
     }
 
+    # Prepara o registo detalhado de explicabilidade (XAI) para inspeção individual do lote
     log_card = {
         "lote_id": lote["lote_id"],
         "produto_id": prod["produto_id"],
@@ -554,6 +608,7 @@ def correr_simulacao(
     seed: int = SEED_SIMULACAO_PADRAO,
     data_ref: date | None = None,
 ) -> dict:
+    # Interpreta as flags de perturbação selecionadas pelo utilizador na interface
     fecho_loja_2h = "A menos de 2 horas de fechar a loja." in perturbacoes_ativas
     quebra_clientes = "Quebra Repentina de Clientes (-50% Procura)" in perturbacoes_ativas
     feriado_amanha = "Feriado / Loja Fechada Amanhã (Urgência Máxima)" in perturbacoes_ativas
@@ -562,6 +617,7 @@ def correr_simulacao(
     rag_retriever = _obter_rag_deterministico(data_operacional, seed=seed)
     meteo = _obter_meteo_deterministica(modo_meteo)
 
+    # Carrega cópias isoladas do catálogo e dos 1.000 lotes iniciais para a data operacional
     catalogo_copia, lotes_copia = _obter_dataset_base_deterministico(
         gestor=gestor,
         data_ref=data_operacional,
@@ -599,6 +655,7 @@ def correr_simulacao(
                     round(nova_qtd, 1) if prod.get("unidade_medida") == "kg" else int(round(nova_qtd))
                 )
 
+    # Calcula o stock agregado de padaria elegível para validar o peso mínimo dos Sacos Surpresa (0,50 kg)
     fator_sacos_dia = 0.50 if (fecho_loja_2h or quebra_clientes) else 0.35
     stock_total_padaria_urgente = _calcular_stock_padaria_elegivel_sacos(
         lotes_copia, catalogo_map, fecho_loja_2h=fecho_loja_2h, quota_fracao=fator_sacos_dia
@@ -608,6 +665,7 @@ def correr_simulacao(
     logs_cards: list[dict] = []
     tarefas_criticas: list[tuple[int, dict, dict]] = []
 
+    # Separa lotes com folga (> 5 dias, que mantêm preço normal/campanha) de lotes críticos (<= 5 dias)
     for idx, lote in enumerate(lotes_copia):
         prod = catalogo_map.get(lote["produto_id"], {})
         dias = int(lote["dias_para_expirar"])
@@ -646,6 +704,7 @@ def correr_simulacao(
         else:
             tarefas_criticas.append((idx, lote, prod))
 
+    # Processa todos os lotes críticos (<= 5 dias) em paralelo através de 8 workers
     if tarefas_criticas:
         with ThreadPoolExecutor(max_workers=8) as executor:
             futuros = [
@@ -671,6 +730,7 @@ def correr_simulacao(
                 resultados_lote[idx] = linha_tabela
                 logs_cards.append(log_card)
 
+    # Monta os Sacos Surpresa equilibrados (>= 0,50 kg) a partir dos lotes alocados a esse canal
     sacos_surpresa = construir_sacos_surpresa_equilibrados(
         lotes_copia,
         catalogo_map,
@@ -679,11 +739,13 @@ def correr_simulacao(
         seed=seed,
     )
 
+    # Contabiliza quantas unidades de cada lote foram efetivamente consumidas nos Sacos Surpresa
     qtd_em_sacos_por_lote: dict[str, float] = {}
     for saco in sacos_surpresa:
         for lid, q_cons in (saco.get("lotes_consumo") or {}).items():
             qtd_em_sacos_por_lote[lid] = qtd_em_sacos_por_lote.get(lid, 0.0) + float(q_cons)
 
+    # Reconcilia os lotes de padaria que sobraram total ou parcialmente fora dos Sacos Surpresa
     logs_por_id = {item["lote_id"]: item for item in logs_cards}
     for idx, lote in enumerate(lotes_copia):
         if not _lote_contabilizado_simulacao(lote, catalogo_map):
@@ -696,6 +758,7 @@ def correr_simulacao(
         qtd_total = float(lote.get("quantidade_disponivel", 0.0))
         qtd_nos_sacos = qtd_em_sacos_por_lote.get(lid, 0.0)
 
+        # Caso 1: Nenhuma unidade do lote entrou nos sacos -> devolve integralmente à prateleira ESL
         if qtd_nos_sacos <= 0:
             lote["destino_final"] = "prateleira_desconto"
             lote["desconto_validade"] = 0.0
@@ -712,6 +775,7 @@ def correr_simulacao(
                 logs_por_id[lid]["destino_final"] = formatar_destino_legivel("prateleira_desconto")
                 logs_por_id[lid]["desconto_final"] = f"{int(desc_efetivo * 100)}%"
                 logs_por_id[lid]["preco_final"] = formatar_eur(preco_f)
+        # Caso 2: Parte do lote entrou em Sacos Surpresa e o remanescente segue para prateleira ESL
         elif qtd_nos_sacos + 1e-9 < qtd_total:
             sacos_fmt = formatar_stock(qtd_nos_sacos, unidade)
             total_fmt = formatar_stock(qtd_total, unidade)
@@ -734,6 +798,7 @@ def correr_simulacao(
                 logs_por_id[lid]["desconto_final"] = f"{int(desc_efetivo * 100)}%"
                 logs_por_id[lid]["preco_final"] = formatar_eur(preco_f)
 
+    # Persiste a telemetria da execução na base de dados SQLite (uma vez por par data/cenário)
     chave_telemetria = (data_operacional.isoformat(), cenario_perturbacao)
     if chave_telemetria not in _TELEMETRIA_REGISTADA:
         db_ok, db_msg = gestor.registar_telemetria_sqlite(
@@ -744,6 +809,7 @@ def correr_simulacao(
     else:
         db_ok, db_msg = True, "Telemetria já registada para este cenário."
 
+    # Calcula os indicadores-chave (KPIs) globais da simulação pontual
     total_prods = len(catalogo_copia)
     prods_validade_curta = len({l["produto_id"] for l in lotes_copia if l["dias_para_expirar"] <= 5})
     prods_campanha = sum(1 for p in catalogo_copia if p["desconto_campanha"] > 0)
@@ -772,6 +838,7 @@ def correr_simulacao(
 
     resultados_finalizados = [r for r in resultados_lote if r is not None]
 
+    # Empacota um instantâneo completo (snapshot) para permitir auditoria e comparação na interface
     snapshot = {
         "cenario": cenario_perturbacao,
         "hora": datetime.now().strftime("%H:%M"),
@@ -815,11 +882,13 @@ def _simular_baseline_lidl(
     plano_dias: list[dict],
     parametros: dict | None = None,
 ) -> dict:
+    # Mescla os parâmetros por omissão do modelo baseline (regras fixas) com eventuais overrides
     cfg = {**PARAMETROS_LIDL, **(parametros or {})}
 
     catalogo_norm, lotes_norm = _normalizar_catalogo_e_lotes(catalogo_base, lotes_iniciais)
     catalogo = {p["produto_id"]: p for p in catalogo_norm}
 
+    # Funções auxiliares internas de conversão de peso, quantização e tipo de validade
     def a_peso(prod):
         return prod.get("unidade_medida") == "kg"
 
@@ -832,6 +901,7 @@ def _simular_baseline_lidl(
     def tipo(prod):
         return (prod.get("tipo_validade") or "consumir_ate").lower()
 
+    # Inicializa os acumuladores físicos (kg) e financeiros (€) do modelo baseline
     totais = dict.fromkeys(
         ["inicial", "entregas", "vendidas", "doadas", "racao", "lixo", "vendidas_desconto"], 0.0
     )
@@ -855,6 +925,7 @@ def _simular_baseline_lidl(
     ]
     totais["inicial"] = sum(l["quantidade_disponivel"] * peso(catalogo[l["produto_id"]]) for l in lotes)
 
+    # Mapeia a validade padrão de reposição e o stock base de cada produto
     validade_entrega: dict[str, int] = {}
     stock_base: dict[str, float] = {}
     for l in lotes:
@@ -911,9 +982,11 @@ def _simular_baseline_lidl(
                 salvamento_cat, prod.get("categoria", "outros"), "Vendido (Desconto/Saco)", kg
             )
 
+    # Executa a simulação dia a dia segundo o mesmo plano de perturbações e procura estocástica
     for n_dia, dia in enumerate(plano_dias):
         feriado = dia["feriado_amanha"]
 
+        # 1. Entregas programadas ou picos de stock exógenos
         for lote in dia.get("entregas", []):
             entregar(lote)
         for pid, prod in catalogo.items():
@@ -931,10 +1004,12 @@ def _simular_baseline_lidl(
                 entregar({"produto_id": pid, "quantidade_disponivel": qtd,
                           "dias_para_expirar": validade_entrega[pid]})
 
+        # 2. Descarte imediato de lotes 'Consumir até' já expirados (<= 0 dias)
         for lote in ativos():
             if lote["dias_para_expirar"] <= 0 and tipo(catalogo[lote["produto_id"]]) == "consumir_ate":
                 sair(lote, lote["quantidade_disponivel"], "lixo")
 
+        # 3. Cálculo da procura diária por produto (idêntica à do sistema multi-agente para comparação justa)
         fator_meteo = dia.get("fator_meteo", dia.get("fator_dia", 1.0))
         fator_clientes = dia.get("fator_clientes", 1.0)
         sorteio, procura = {}, {}
@@ -961,6 +1036,7 @@ def _simular_baseline_lidl(
             )
             sorteio[pid] = rng
 
+        # 4. Aplicação de descontos estáticos em patamares fixos (30% DLL, 50% último dia)
         for lote in ativos():
             dias = lote["dias_para_expirar"]
             if dias <= 1 or (feriado and dias == 2):
@@ -972,6 +1048,7 @@ def _simular_baseline_lidl(
             lote["desconto_validade"] = desc
             lote["destino_final"] = destino
 
+        # 5. Doação parcial de excedentes previstos no último dia
         for pid, prod in catalogo.items():
             if _normalizar_categoria(prod.get("categoria"), default="outros") in CATEGORIAS_EXCLUIDAS_LIDL:
                 continue
@@ -986,6 +1063,7 @@ def _simular_baseline_lidl(
                 if lote["dias_para_expirar"] == 1:
                     sair(lote, quantizar(prod, excedente * cfg["taxa_doacao"]), "doadas")
 
+        # 6. Montagem e venda de sacos de padaria/pastelaria em lotes fixos de 5 unidades
         for cat in cfg["categorias_saco"]:
             reservas, procura_saco = [], 0.0
             for pid, prod in catalogo.items():
@@ -1020,6 +1098,7 @@ def _simular_baseline_lidl(
                     0.0, procura[pid] - q / ((1 + cfg["desconto_saco"] * elast) * cfg["fator_janela_saco"])
                 )
 
+        # 7. Escoamento regular em prateleira por ordem FEFO com elasticidade ao preço
         for pid, prod in catalogo.items():
             if _normalizar_categoria(prod.get("categoria"), default="outros") in CATEGORIAS_EXCLUIDAS_LIDL:
                 continue
@@ -1039,6 +1118,7 @@ def _simular_baseline_lidl(
                     vender(lote, qtd, preco)
                 restante = max(0.0, restante - qtd / mult)
 
+        # 8. Fecho do dia: decrementa dias de validade e encaminha/descarta lotes expirados
         for lote in ativos():
             lote["dias_para_expirar"] -= 1
             if lote["dias_para_expirar"] > 0:
@@ -1052,6 +1132,7 @@ def _simular_baseline_lidl(
             lote["quantidade_disponivel"] = 0.0
             lote["estado"] = "expirado"
 
+    # Calcula as métricas consolidadas (Taxa de Salvamento, Taxa de Desperdício, receita e perdas)
     stock_final = sum(l["quantidade_disponivel"] * peso(catalogo[l["produto_id"]]) for l in ativos())
     salvo = totais["vendidas_desconto"] + totais["doadas"] + totais["racao"]
     qtar = salvo + totais["lixo"]
@@ -1088,6 +1169,7 @@ def _gerar_cenario_dia_deterministico(
     if not combinar_perturbacoes_aleatorias:
         return [], modo_meteo_base
 
+    # Define o conjunto fixo de perturbações operacionais e condições climáticas a alternar nos dias
     cenarios_possiveis = [
         [],
         ["A menos de 2 horas de fechar a loja."],
@@ -1120,6 +1202,7 @@ def simular_horizonte_temporal(
     seed: int = SEED_SIMULACAO_PADRAO,
     data_ref: date | None = None,
 ) -> dict:
+    # Inicializa os acumuladores das quantidades (kg) da fórmula da Taxa de Salvamento (TS)
     qvd_kg_total = 0.0
     qd_kg_total = 0.0      # Doação externa + Ração animal
     qci_kg_total = 0.0     # Cozinha interna
@@ -1136,6 +1219,7 @@ def simular_horizonte_temporal(
         seed=SEED_CATALOGO_BASE,
     )
     catalogo_base_map = {p["produto_id"]: p for p in catalogo_base}
+    # Guarda cópia intacta dos lotes iniciais para alimentar a simulação baseline paralela
     lotes_iniciais_copia = copy.deepcopy(lotes_ativos)
 
     evolucao_diaria = []
@@ -1148,6 +1232,7 @@ def simular_horizonte_temporal(
     total_kg_racao = 0.0
     total_kg_desperdicadas = 0.0
 
+    # Ciclo principal de simulação multi-dia (ex.: 7 ou 30 dias)
     for dia_idx in range(dias_simulacao):
         data_corrente = date.fromordinal(data_inicial.toordinal() + dia_idx)
         perturbs_dia, meteo_dia_modo = _gerar_cenario_dia_deterministico(
@@ -1158,11 +1243,12 @@ def simular_horizonte_temporal(
         )
 
         fecho_2h = "A menos de 2 horas de fechar a loja." in perturbs_dia
-        quebra_clientes = "Quebra Repentina de Clientes (-50% Procura)" in perturbs_dia
+        quebra_clientes = "Quebra Repentina de Clientes (-50% Procura)" in perturbacoes_ativas
         feriado_amanha = "Feriado / Loja Fechada Amanhã (Urgência Máxima)" in perturbs_dia
         pico_stock = "Pico de Stock Excedente em Frutas e Carne" in perturbs_dia
         meteo = _obter_meteo_deterministica(meteo_dia_modo)
 
+        # Regista os fatores exógenos do dia para que o modelo baseline enfrente exatamente o mesmo cenário
         fator_meteo = meteo["fator_procura"]
         fator_clientes = 0.50 if quebra_clientes else 1.0
         plano_dias.append({
@@ -1172,6 +1258,7 @@ def simular_horizonte_temporal(
             "feriado_amanha": feriado_amanha,
         })
 
+        # Ajusta as vendas médias diárias do catálogo de acordo com o clima, fluxo de clientes e feriados
         catalogo_dia_list = []
         catalogo_dia_map: dict[str, dict] = {}
         for p in catalogo_base:
@@ -1187,6 +1274,7 @@ def simular_horizonte_temporal(
             catalogo_dia_list.append(p_dia)
             catalogo_dia_map[p_dia["produto_id"]] = p_dia
 
+        # Aplica eventual pico de stock excedente (+40%) em carne e fruta
         if pico_stock:
             fator_pico = 1.0 + PARAMETROS_LIDL["aumento_pico"]
             for lote in lotes_ativos:
@@ -1208,6 +1296,7 @@ def simular_horizonte_temporal(
             lotes_ativos, catalogo_dia_map, fecho_loja_2h=fecho_2h, quota_fracao=fator_sacos_dia
         )
 
+        # Identifica os lotes críticos (<= 5 dias) para avaliação pelos agentes e CSP
         tarefas = []
         for idx, lote in enumerate(lotes_ativos):
             if not _lote_contabilizado_simulacao(lote, catalogo_dia_map):
@@ -1223,6 +1312,7 @@ def simular_horizonte_temporal(
                 lote["preco_final_atual"] = preco_f
                 lote["destino_final"] = "prateleira_desconto"
 
+        # Executa os agentes e a auditoria CSP em paralelo para todos os lotes críticos do dia
         if tarefas:
             with ThreadPoolExecutor(max_workers=8) as executor:
                 futs = [
@@ -1243,6 +1333,7 @@ def simular_horizonte_temporal(
                 for fut in futs:
                     fut.result()
 
+        # Constrói os Sacos Surpresa de padaria/pastelaria do dia e ajusta eventuais sobras para prateleira
         lotes_by_id = {l["lote_id"]: l for l in lotes_ativos}
         sacos_dia = construir_sacos_surpresa_equilibrados(
             lotes_ativos,
@@ -1278,6 +1369,7 @@ def simular_horizonte_temporal(
         desperdicadas_kg_dia = 0.0
         receita_dia = 0.0
 
+        # Gera a procura diária estocástica de cada artigo com a mesma semente do baseline
         procura_por_prod: dict[str, float] = {}
         for pid, prod in catalogo_dia_map.items():
             if _normalizar_categoria(prod.get("categoria"), default="outros") in CATEGORIAS_EXCLUIDAS_LIDL:
@@ -1285,11 +1377,13 @@ def simular_horizonte_temporal(
             rng_prod = random.Random(f"{seed}-procura-{dia_idx}-{pid}")
             procura_por_prod[pid] = prod.get("vendas_medias_diarias", 2.0) * rng_prod.uniform(0.85, 1.15)
 
+        # Repõe temporariamente as unidades reservadas nos sacos para abater conforme os sacos são vendidos
         for lid, reservada in qtd_reservada_sacos.items():
             l = lotes_by_id.get(lid)
             if l is not None and reservada > 0:
                 l["quantidade_disponivel"] = round(l["quantidade_disponivel"] + reservada, 2)
 
+        # Simula a procura e venda dos Sacos Surpresa de padaria
         pids_nos_sacos = {
             lotes_by_id[lid]["produto_id"]
             for saco in sacos_dia
@@ -1340,6 +1434,7 @@ def simular_horizonte_temporal(
                                     - abat / max(0.01, (1.0 + desc_saco * elast) * 0.85),
                                 )
             else:
+                # Sacos não vendidos no último dia seguem para ração animal (elegíveis) ou descarte (SANDACH)
                 for lid, q_cons in saco["lotes_consumo"].items():
                     l = lotes_by_id.get(lid)
                     if l is None:
@@ -1373,6 +1468,7 @@ def simular_horizonte_temporal(
                             prod_saco.get("custo_aquisicao", 0.0) + prod_saco.get("custo_descarte", 0.0)
                         )
 
+        # Simula as vendas regulares em prateleira por ordem FEFO com resposta elástica ao desconto ESL
         lotes_por_prod: dict[str, list[dict]] = {}
         for l in lotes_ativos:
             if not _lote_contabilizado_simulacao(l, catalogo_dia_map):
@@ -1412,6 +1508,7 @@ def simular_horizonte_temporal(
                         )
                     procura_base = max(0.0, procura_base - (qtd_vendida / (1.0 + desc_ativo * elast)))
 
+        # Executa os encaminhamentos não-comerciais decididos pelos agentes/CSP (cozinha, IPSS, ração ou descarte)
         for lote in lotes_ativos:
             if not _lote_contabilizado_simulacao(lote, catalogo_dia_map):
                 continue
@@ -1463,11 +1560,13 @@ def simular_horizonte_temporal(
                 lote["estado"] = "lixo"
                 lote["dia_expiracao_sim"] = dia_idx + 1
 
+        # Restaura os dias originais antes da passagem de meia-noite
         for idx_lote, dias_orig in dias_originais_dia.items():
             l_ref = lotes_ativos[idx_lote]
             if l_ref["quantidade_disponivel"] > 0 and l_ref.get("estado") not in ["expirado", "encaminhado", "lixo"]:
                 l_ref["dias_para_expirar"] = dias_orig
 
+        # Avança 1 dia no calendário e trata os lotes que atingem o fim de vida útil (<= 0 dias)
         for lote in lotes_ativos:
             if lote["quantidade_disponivel"] <= 0 or lote.get("estado") in ["expirado", "encaminhado", "lixo"]:
                 continue
@@ -1482,6 +1581,7 @@ def simular_horizonte_temporal(
                 peso_unit = _peso_unitario_produto(prod)
                 cat_label = cat_raw.capitalize()
 
+                # Padaria/pastelaria simples segue para ração animal; excluídos seguem para descarte
                 if cat_raw in CATEGORIAS_PADARIA_PASTELARIA:
                     if eh_padaria_elegivel_racao(prod):
                      kg_pad = qtd_exp * peso_unit
@@ -1495,6 +1595,7 @@ def simular_horizonte_temporal(
                      continue
                  # Artigos excluídos de ração seguem para o bloco de desperdício (lixo) abaixo
 
+                # Artigos de durabilidade mínima ('preferencia_antes') permitem doação parcial a IPSS no dia 0
                 if tipo_val == "preferencia_antes":
                     qtd_doada = (
                         round(qtd_exp * PARAMETROS_LIDL["taxa_doacao_preferencia"], 2)
@@ -1510,6 +1611,7 @@ def simular_horizonte_temporal(
                         )
                         qtd_exp = round(qtd_exp - qtd_doada, 2)
 
+                # Todo o remanescente não escoado/doado é contabilizado como desperdício alimentar
                 if qtd_exp > 0:
                     kg_exp = qtd_exp * peso_unit
                     qexp_kg_total += kg_exp
@@ -1523,6 +1625,7 @@ def simular_horizonte_temporal(
                 lote["estado"] = "expirado"
                 lote["dia_expiracao_sim"] = dia_idx + 1
 
+        # Regista os totais diários para a série temporal de evolução
         encaminhadas_kg_dia = doadas_kg_dia + racao_kg_dia
         total_kg_vendidas += vendidas_kg_dia
         total_kg_doadas_cozinha += doadas_kg_dia
@@ -1540,6 +1643,7 @@ def simular_horizonte_temporal(
             "Receita (€)": round(receita_dia, 2),
         })
 
+    # Calcula os indicadores finais do horizonte e executa o benchmark baseline para comparação direta
     total_encaminhadas_total = total_kg_doadas_cozinha + total_kg_racao
     total_movimentado = max(1.0, total_kg_vendidas + total_encaminhadas_total + total_kg_desperdicadas)
     taxa_desperdicio_pct = (total_kg_desperdicadas / total_movimentado) * 100

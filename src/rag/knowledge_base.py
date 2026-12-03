@@ -1,10 +1,13 @@
+# Importação de logging para registo de avisos, Path para verificação de ficheiros e sqlite3 para leitura histórica
 import logging
 from pathlib import Path
 import sqlite3
-from src.csp.constraints import _normalizar_categoria
+from src.csp.constraints import _normalizar_categoria  # Normalização canónica dos nomes das categorias
 
+# Inicializa o logger específico deste módulo
 logger = logging.getLogger(__name__)
 
+# Base de conhecimento estática com 15 regras operacionais, sazonais e de segurança alimentar do retalho
 REGRAS_CONHECIMENTO = [
     # ==========================================================================
     # 1. METEOROLOGIA E FLUXO DE CLIENTES
@@ -167,10 +170,12 @@ REGRAS_CONHECIMENTO = [
 
 
 def carregar_documentos_rag(db_path: str = "data/desperdicio.db") -> list[dict]:
+    # Começa por carregar as 15 regras estáticas normalizando o campo 'categoria'
     documentos = [
         {**doc, "categoria": _normalizar_categoria(doc.get("categoria"))}
         for doc in REGRAS_CONHECIMENTO
     ]
+    # Verifica se a base de dados SQLite existe; se não existir, devolve apenas as regras estáticas
     caminho = Path(db_path)
     if not caminho.exists():
         return documentos
@@ -179,6 +184,7 @@ def carregar_documentos_rag(db_path: str = "data/desperdicio.db") -> list[dict]:
         with sqlite3.connect(caminho) as conn:
             cursor = conn.cursor()
 
+            # 1.ª Consulta SQL: Agrega o histórico de execuções por cenário (média de lotes descontados e desconto médio)
             cursor.execute("""
                 SELECT cenario, COUNT(*), ROUND(AVG(lotes_desconto_validade), 1), ROUND(AVG(desconto_medio_pct), 1)
                 FROM telemetria_execucoes
@@ -197,6 +203,7 @@ def carregar_documentos_rag(db_path: str = "data/desperdicio.db") -> list[dict]:
                     ),
                 })
 
+            # 2.ª Consulta SQL: Calcula o impacto financeiro recuperado e prejuízo evitado por categoria
             cursor.execute("""
                 SELECT
                     p.categoria,
@@ -221,6 +228,7 @@ def carregar_documentos_rag(db_path: str = "data/desperdicio.db") -> list[dict]:
                     ),
                 })
 
+            # 3.ª Consulta SQL: Identifica padrões de desconto por regime de conservação e dias até expirar
             cursor.execute("""
                 SELECT
                     p.conservacao,
@@ -243,6 +251,7 @@ def carregar_documentos_rag(db_path: str = "data/desperdicio.db") -> list[dict]:
                     ),
                 })
 
+            # 4.ª Consulta SQL: Extrai o histórico dos 15 artigos mais críticos que receberam desconto de validade
             cursor.execute("""
                 SELECT
                     p.produto_id,
@@ -271,6 +280,7 @@ def carregar_documentos_rag(db_path: str = "data/desperdicio.db") -> list[dict]:
                     ),
                 })
 
+            # 5.ª Consulta SQL: Identifica categorias com rotação natural suficiente (lotes a 1-3 dias sem desconto)
             cursor.execute("""
                 SELECT
                     p.categoria,
@@ -294,6 +304,8 @@ def carregar_documentos_rag(db_path: str = "data/desperdicio.db") -> list[dict]:
                     ),
                 })
     except Exception as exc:
+        # Em caso de erro de leitura SQLite, regista aviso sem interromper o funcionamento do RAG
         logger.warning("Falha ao carregar histórico SQLite para o RAG (%s): %s", caminho, exc)
 
+    # Devolve o corpus unificado (regras estáticas + documentos históricos agregados do SQLite)
     return documentos

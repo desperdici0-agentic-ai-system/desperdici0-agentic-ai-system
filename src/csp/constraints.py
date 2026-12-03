@@ -1,7 +1,11 @@
+# Importação do módulo matemático padrão (usado para arredondamento por defeito com math.floor)
 import math
 
+# Conjunto imutável com as categorias abrangidas pelas regras específicas de padaria e pastelaria
 CATEGORIAS_PADARIA_PASTELARIA = frozenset({"padaria", "pastelaria"})
 
+# Lista de termos que identificam artigos de padaria/pastelaria excluídos de ração animal (SANDACH)
+# por conterem ingredientes proibidos ou de risco (gorduras, chocolate, carne, alho ou frutos secos)
 PADARIA_EXCLUIDA_RACAO = (
     "croissant brioche",
     "croissant folhado",
@@ -17,15 +21,20 @@ PADARIA_EXCLUIDA_RACAO = (
 
 def eh_padaria_elegivel_racao(produto: dict) -> bool:
     """Devolve True se for padaria/pastelaria simples elegível para farinha de ração animal."""
+    # Normaliza a categoria do produto para comparação uniforme
     cat = _normalizar_categoria(produto.get("categoria", "geral"))
+    # Se não pertencer a padaria nem pastelaria, não é elegível por esta via
     if cat not in CATEGORIAS_PADARIA_PASTELARIA:
         return False
+    # Obtém o nome do produto em minúsculas e verifica se contém algum termo da lista de exclusão
     nome_l = str(produto.get("nome", "")).strip().lower()
     return not any(termo in nome_l for termo in PADARIA_EXCLUIDA_RACAO)
 
 
 def _normalizar_categoria(categoria: str | None, default: str = "geral") -> str:
+    # Converte a categoria para minúsculas sem espaços extra, aplicando o valor por omissão se vazio
     cat = (categoria or default).strip().lower()
+    # Unifica sinónimos e variantes ortográficas (com/sem acento) nas categorias canónicas do sistema
     if cat in ["peixe", "pescado"]:
         return "pescado"
     if cat in ["horticolas", "hortícolas", "legumes"]:
@@ -36,17 +45,21 @@ def _normalizar_categoria(categoria: str | None, default: str = "geral") -> str:
 
 
 def _calcular_pum(preco: float, produto: dict) -> str:
+    # Obtém o conteúdo líquido/peso da embalagem (padrão 1.0) e a respetiva unidade de referência legal
     conteudo = produto.get("conteudo_liquido", 1.0)
     un_ref = produto.get("unidade_referencia", produto.get("unidade_medida", "un"))
+    # Calcula o Preço por Unidade de Medida (PUM) evitando divisão por zero
     pum = preco / max(0.0001, conteudo)
     return f"{pum:.2f} €/{un_ref}"
 
 
 def eh_elegivel_saco_padaria(lote_id: str, quota_fracao: float = 0.35) -> bool:
     """Seleciona de forma determinística a fração alvo dos lotes com base no número do lote."""
+    # Extrai apenas os dígitos numéricos do identificador do lote (ex.: 'LOTE1042' -> '1042')
     digitos = "".join(c for c in str(lote_id) if c.isdigit())
     if not digitos:
         return False
+    # Calcula um valor determinístico entre 0.00 e 0.99 usando módulo 100 e compara com a quota alvo
     valor = (int(digitos) % 100) / 100.0
     return valor < max(0.0, min(1.0, quota_fracao))
 
@@ -64,13 +77,16 @@ def validar_regras_csp(
     """
     Valida e corrige restrições CSP cruzando INVENTARIO_LOTES com CATALOGO_PRODUTOS.
     """
+    # Usa o dicionário do catálogo se disponível, ou o próprio dicionário do lote como fallback
     produto = produto_catalogo or lote
 
+    # Extração dos campos identificativos, temporais e quantitativos do lote
     lote_id = lote.get("lote_id", "")
     dias = int(lote.get("dias_para_expirar", lote.get("dias_para_validade", 3)))
     quantidade = float(lote.get("quantidade_disponivel", lote.get("quantidade_kg", 0.0)))
     estado_lote = lote.get("estado", "ativo")
 
+    # Extração dos parâmetros comerciais, legais e financeiros do produto
     categoria = _normalizar_categoria(produto.get("categoria", "geral"))
     tipo_validade = (produto.get("tipo_validade") or "consumir_ate").lower()
     pvp = float(produto.get("pvp", produto.get("preco_venda", 0.0)))
@@ -79,13 +95,17 @@ def validar_regras_csp(
     margem_minima = float(produto.get("margem_minima_pct", 0.05))
     custo_descarte = float(produto.get("custo_descarte", 0.0))
 
+    # Inicialização da lista de violações detetadas e dos valores ajustáveis de desconto e destino
     erros = []
     desconto_ajustado = max(0.0, float(desconto_proposto))
     destino_ajustado = destino
+    # Define os patamares mínimos de desconto para padaria em prateleira (45% perto do fecho, 25% normal) e Sacos Surpresa (45%)
     desc_padaria_prateleira = 0.45 if fecho_loja_2h else 0.25
     desc_saco_alvo = 0.45
 
+    # Validação prioritária para lotes expirados ou no dia 0 de validade
     if estado_lote == "expirado" or dias <= 0:
+        # Pão simples elegível em fim de vida útil é obrigatoriamente encaminhado para ração animal
         if eh_padaria_elegivel_racao(produto):
             erros.append(
                 "Bloqueio CSP Padaria/Pastelaria: Artigo em fim de vida útil (0 dias); "
@@ -100,6 +120,7 @@ def validar_regras_csp(
                 "pum_final_ajustado": _calcular_pum(0.0, produto),
                 "destino_ajustado": "racao_animal",
             }
+        # Produtos com data de durabilidade mínima ('preferencia_antes') a 0 dias (não expirados) seguem para doação externa
         if tipo_validade == "preferencia_antes" and estado_lote != "expirado":
             if destino_ajustado != "doacao_externa" or desconto_ajustado > 0:
                 erros.append(
@@ -115,6 +136,7 @@ def validar_regras_csp(
                 "pum_final_ajustado": _calcular_pum(0.0, produto),
                 "destino_ajustado": "doacao_externa",
             }
+        # Qualquer outro lote a 0 dias ou expirado tem proibição absoluta de venda/doação -> descarte obrigatório
         erros.append(
             "Bloqueio CSP Crítico: Lote expirado (0 dias restantes); venda e doação proibidas "
             "(envio obrigatório para descarte)."
@@ -179,14 +201,17 @@ def validar_regras_csp(
     # Regra 3D: Política Dinâmica de Padaria/Pastelaria alinhada com Logística (35% normal / 50% perturbação)
     quota_sacos = 0.50 if (fecho_loja_2h or quebra_clientes) else 0.35
     eh_elegivel_saco = eh_elegivel_saco_padaria(lote_id, quota_fracao=quota_sacos)
+    # Verifica se o lote cumpre simultaneamente a categoria, a quota determinística e a janela temporal de Sacos Surpresa
     eh_lote_saco_padaria = (
         categoria in CATEGORIAS_PADARIA_PASTELARIA
         and eh_elegivel_saco
         and (dias == 1 or (dias == 2 and fecho_loja_2h))
     )
 
+    # Aplica validação cruzada entre o destino proposto e a quota de Sacos Surpresa para padaria/pastelaria
     if categoria in CATEGORIAS_PADARIA_PASTELARIA:
         if destino_ajustado == "sacos_surpresa":
+            # Se o lote não estiver na quota ou na janela temporal válida, devolve à prateleira com desconto ESL
             if not eh_elegivel_saco or not (dias == 1 or (dias == 2 and fecho_loja_2h)):
                 erros.append(
                     f"Restrição CSP Quota Sacos: Lote fora da quota elegível ({int(quota_sacos * 100)}%) "
@@ -196,8 +221,10 @@ def validar_regras_csp(
                 if dias == 1:
                     desconto_ajustado = max(desconto_ajustado, desc_padaria_prateleira)
             else:
+                # Garante pelo menos o desconto alvo de 45% para Sacos Surpresa
                 desconto_ajustado = max(desconto_ajustado, desc_saco_alvo)
         elif eh_lote_saco_padaria and destino_ajustado == "prateleira_desconto":
+            # Força a alocação a Sacos Surpresa se o lote pertencer à fração elegível e tiver sido deixado em prateleira
             erros.append(
                 f"Restrição CSP Comercial: Fração elegível ({int(quota_sacos * 100)}%) da padaria/pastelaria "
                 "alocada a Sacos Surpresa."
@@ -205,6 +232,7 @@ def validar_regras_csp(
             destino_ajustado = "sacos_surpresa"
             desconto_ajustado = max(desconto_ajustado, desc_saco_alvo)
         elif dias == 1 and destino_ajustado == "prateleira_desconto":
+            # Garante o desconto mínimo de prateleira para padaria no último dia
             desconto_ajustado = max(desconto_ajustado, desc_padaria_prateleira)
 
     # Regra 4: Peso mínimo agregado para sacos surpresa (mínimo 500g / 0.50 kg elegível)
@@ -271,6 +299,7 @@ def validar_regras_csp(
     # Regra 8: Proteção de Margem vs. Custo de Descarte
     if pvp > 0 and custo > 0 and destino_ajustado in ["prateleira_desconto", "sacos_surpresa"]:
         if dias > 1:
+            # Em operação normal (> 1 dia), o preço final não pode baixar abaixo do custo + margem mínima
             preco_piso_normal = custo * (1 + margem_minima)
             desconto_max_permitido = max(
                 0.0,
@@ -288,6 +317,7 @@ def validar_regras_csp(
                     )
                     desconto_ajustado = novo_teto
         else:
+            # Em modo crítico (<= 1 dia), permite descer abaixo do custo até ao maior entre custo de descarte e 15% do PVP
             preco_piso_critico = max(custo_descarte, pvp * 0.15)
             desconto_max_critico = max(
                 0.0,
@@ -325,11 +355,13 @@ def validar_regras_csp(
             )
             desconto_ajustado = 0.0
 
+    # Arredondamento final do desconto e cálculo do preço final e PUM ajustados
     desconto_ajustado = round(desconto_ajustado, 2)
     preco_final_ajustado = round(pvp * (1 - desconto_ajustado), 2)
     pum_final_ajustado = _calcular_pum(preco_final_ajustado, produto)
     valido = len(erros) == 0
 
+    # Devolve o resultado completo da validação CSP (incluindo ambas as chaves 'valido' e 'válido')
     return {
         "valido": valido,
         "válido": valido,
